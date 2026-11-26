@@ -12,20 +12,38 @@
              letter-spacing: 8px; border-radius: 8px; border: none; box-sizing: border-box; }
     button { margin-top: 16px; width: 100%; padding: 12px; font-size: 1.1em;
              border: none; border-radius: 8px; background: #4c8bf5; color: white; cursor: pointer; }
-    .msg   { margin-top: 16px; padding: 10px; border-radius: 8px; }
+    button:disabled { background: #555; cursor: not-allowed; }
+    .reset  { background: #d97706; }
+    .msg    { margin-top: 16px; padding: 10px; border-radius: 8px; }
     .succes { background: #1f6f3f; }
     .erreur { background: #8a2b2b; }
+    .alarme { background: #b91c1c; padding: 14px; border-radius: 8px; font-weight: bold;
+              animation: clignote 0.5s infinite alternate; }
+    @keyframes clignote { from { opacity: 1; } to { opacity: 0.5; } }
+    .info   { color: #aaa; margin-top: 8px; }
   </style>
 </head>
 <body>
   <div class="carte">
     <h1>🔒 LockGuard</h1>
 
+    {% if alarme %}
+      <div class="alarme">🚨 ALARME ACTIVE : saisie bloquée</div>
+    {% else %}
+      <p class="info">Essais restants : {{ essais_restants }}/3</p>
+    {% endif %}
+
     <form method="post" action="{{ url_for('verifier_code') }}">
-      <input type="password" name="code" inputmode="numeric"
-             autocomplete="off" placeholder="Code" required autofocus>
-      <button type="submit">Ouvrir</button>
+      <input type="password" name="code" inputmode="numeric" autocomplete="off"
+             placeholder="Code" required {{ 'disabled' if alarme else 'autofocus' }}>
+      <button type="submit" {{ 'disabled' if alarme }}>Ouvrir</button>
     </form>
+
+    {% if alarme %}
+      <form method="post" action="{{ url_for('reinitialiser') }}">
+        <button type="submit" class="reset">Réinitialiser l'alarme</button>
+      </form>
+    {% endif %}
 
     {% for categorie, message in get_flashed_messages(with_categories=true) %}
       <div class="msg {{ categorie }}">{{ message }}</div>

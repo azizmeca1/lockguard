@@ -18,8 +18,8 @@ constexpr const char* TOPIC_STATUS   = "lockguard/porte/status";
 constexpr const char* MQTT_CLIENT_ID = "lockguard-esp32";
 
 // --- Servo à rotation continue ---
-int servoStopUs = 1500;                              // point d'arrêt calibré
-constexpr int SERVO_VITESSE_US = 200;
+int servoStopUs = 1497;                              // point d'arrêt calibré
+constexpr int SERVO_VITESSE_US = 300;
 
 // --- Durées (ms) ---
 constexpr unsigned long DUREE_ROTATION_MS  = 500;    // temps de rotation pour ouvrir / fermer
@@ -155,6 +155,7 @@ void traiterCommande(const char* cmd) {
 void wifiConnecter() {
   Serial.printf("\n[WIFI] Connexion a \"%s\"", WIFI_SSID);
   WiFi.mode(WIFI_STA);
+    WiFi.setSleep(false);         // pas de veille Wi-Fi : commandes MQTT reçues immédiatement
   WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_MDP);
 
