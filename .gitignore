@@ -1,0 +1,16 @@
+# Secrets (mot de passe Wi-Fi, identifiants MQTT)
+firmware/include/secrets.h
+.env
+
+# PlatformIO
+firmware/.pio/
+
+# Python
+.venv/
+__pycache__/
+
+# Base de données locale
+*.db
+
+# Éditeur
+.vscode/
