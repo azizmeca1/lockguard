@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <title>☠ HACKER CONSOLE</title>
+  <style>
+    body   { background: #0a0a0a; color: #33ff66; font-family: "Courier New", monospace; margin: 20px; }
+    h1     { color: #ff3333; text-align: center; letter-spacing: 3px; }
+    .sous  { text-align: center; color: #888; margin-bottom: 20px; }
+    .grille { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .panneau { border: 1px solid #1f6f3f; border-radius: 6px; padding: 12px; background: #0f140f; }
+    .panneau h2 { margin: 0 0 10px; font-size: 1em; color: #ff5555; }
+    .large  { grid-column: span 2; }
+    .statut { padding: 10px; border-radius: 4px; font-weight: bold; }
+    .ok       { background: #3b0d0d; color: #ff6666; }   /* accès obtenu = danger */
+    .refuse   { background: #0d3b1a; color: #66ff99; }   /* accès refusé = système protégé */
+    .en_cours, .perdu { background: #333; color: #ccc; }
+    #flux   { height: 260px; overflow-y: auto; font-size: 0.85em; }
+    .ligne  { padding: 3px 0; border-bottom: 1px dashed #1a2a1a; }
+    .heure  { color: #888; }
+    .topic  { color: #ffcc00; }
+    .retenu { color: #888; font-size: 0.8em; }
+    .capture { border: 1px solid #ff3333; border-radius: 4px; padding: 8px; margin-bottom: 8px; }
+    button  { background: #ff3333; color: #000; border: none; padding: 6px 12px;
+              font-family: inherit; font-weight: bold; cursor: pointer; margin-top: 6px; }
+    button:hover { background: #ff6666; }
+    .info td { padding: 4px 8px; }
+    .info td:first-child { color: #888; }
+    #resultat { margin-top: 8px; color: #ffcc00; min-height: 1.2em; }
+    ol li { margin-bottom: 6px; }
+  </style>
+</head>
+<body>
+  <h1>☠ HACKER CONSOLE ☠</h1>
+  <div class="sous">Cible : broker MQTT {{ broker }} · attaque A2 : écoute + rejeu</div>
+
+  <div class="grille">
+    <div class="panneau">
+      <h2>① CONNEXION AU BROKER</h2>
+      <div id="connexion" class="statut en_cours">...</div>
+    </div>
+
+    <div class="panneau">
+      <h2>② RENSEIGNEMENTS VOLÉS</h2>
+      <table class="info">
+        <tr><td>État de la porte</td>   <td id="r-etat">-</td></tr>
+        <tr><td>Serrure (ESP32)</td>    <td id="r-esp32">-</td></tr>
+        <tr><td>Ouvertures observées</td><td id="r-nb">0</td></tr>
+        <tr><td>Dernière ouverture</td> <td id="r-derniere">-</td></tr>
+      </table>
+    </div>
+
+    <div class="panneau large">
+      <h2>③ ÉCOUTE EN DIRECT (tous les topics : #)</h2>
+      <div id="flux"></div>
+    </div>
+
+    <div class="panneau">
+      <h2>④ COMMANDES CAPTURÉES</h2>
+      <div id="captures">En attente d'une commande...</div>
+      <div id="resultat"></div>
+    </div>
+
+    <div class="panneau">
+      <h2>⑤ DÉROULÉ DE L'ATTAQUE</h2>
+      <ol>
+        <li><b>Connexion</b> au broker sans identifiant (accepté : <i>allow_anonymous</i>).</li>
+        <li><b>Écoute</b> de tous les topics avec « # » : le hacker découvre le système.</li>
+        <li>La victime tape le bon code → la commande <b>ouvrir</b> passe <b>en clair</b> : capturée.</li>
+        <li><b>Rejeu</b> : le hacker renvoie la copie → l'ESP32 obéit, <b>la porte s'ouvre sans code</b>.</li>
+      </ol>
+    </div>
+  </div>
+
+  <script>
+    const elConnexion = document.getElementById("connexion");
+    const elFlux      = document.getElementById("flux");
+    const elCaptures  = document.getElementById("captures");
+    const elResultat  = document.getElementById("resultat");
+
+    function span(texte, classe) {
+      const s = document.createElement("span");
+      s.textContent = texte;              // textContent : jamais de HTML injecté
+      if (classe) s.className = classe;
+      return s;
+    }
+
+    function ligneMessage(m) {
+      const div = document.createElement("div");
+      div.className = "ligne";
+      div.append(span("[" + m.heure + "] ", "heure"), span(m.topic, "topic"), span("  " + m.contenu));
+      if (m.retenu) div.append(span("  (retenu)", "retenu"));
+      return div;
+    }
+
+    function carteCapture(c) {
+      const div = document.createElement("div");
+      div.className = "capture";
+      div.append(span(c.topic, "topic"), document.createElement("br"),
+                 span(c.contenu), document.createElement("br"),
+                 span("vu " + c.vu + " fois · dernière fois à " + c.heure, "heure"),
+                 document.createElement("br"));
+      const bouton = document.createElement("button");
+      bouton.textContent = "▶ REJOUER";
+      bouton.onclick = () => rejouer(c.id);
+      div.append(bouton);
+      return div;
+    }
+
+    async function rejouer(id) {
+      const reponse = await fetch("/api/rejouer/" + id, { method: "POST" });
+      const d = await reponse.json();
+      elResultat.textContent = (d.ok ? "✔ " : "✖ ") + d.detail;
+    }
+
+    async function rafraichir() {
+      try {
+        const d = await (await fetch("/api/donnees")).json();
+
+        elConnexion.textContent = d.connexion.detail;
+        elConnexion.className = "statut " + d.connexion.etat;
+
+        document.getElementById("r-etat").textContent     = d.renseignements.etat_porte;
+        document.getElementById("r-esp32").textContent    = d.renseignements.esp32;
+        document.getElementById("r-nb").textContent       = d.renseignements.nb_ouvertures;
+        document.getElementById("r-derniere").textContent = d.renseignements.derniere_ouverture;
+
+        elFlux.replaceChildren(...d.messages.map(ligneMessage));
+        if (d.captures.length > 0) {
+          elCaptures.replaceChildren(...d.captures.map(carteCapture));
+        }
+      } catch (e) {
+        elConnexion.textContent = "Console du hacker injoignable";
+      }
+    }
+
+    rafraichir();
+    setInterval(rafraichir, 1000);
+  </script>
+</body>
+</html>
