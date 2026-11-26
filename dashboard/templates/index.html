@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LockGuard</title>
+  <style>
+    body   { font-family: sans-serif; background: #1e1e2e; color: #eee;
+             display: flex; justify-content: center; margin-top: 80px; }
+    .carte { background: #2a2a3d; padding: 32px; border-radius: 12px; width: 320px; text-align: center; }
+    input  { font-size: 1.6em; width: 100%; padding: 10px; text-align: center;
+             letter-spacing: 8px; border-radius: 8px; border: none; box-sizing: border-box; }
+    button { margin-top: 16px; width: 100%; padding: 12px; font-size: 1.1em;
+             border: none; border-radius: 8px; background: #4c8bf5; color: white; cursor: pointer; }
+    .msg   { margin-top: 16px; padding: 10px; border-radius: 8px; }
+    .succes { background: #1f6f3f; }
+    .erreur { background: #8a2b2b; }
+  </style>
+</head>
+<body>
+  <div class="carte">
+    <h1>🔒 LockGuard</h1>
+
+    <form method="post" action="{{ url_for('verifier_code') }}">
+      <input type="password" name="code" inputmode="numeric"
+             autocomplete="off" placeholder="Code" required autofocus>
+      <button type="submit">Ouvrir</button>
+    </form>
+
+    {% for categorie, message in get_flashed_messages(with_categories=true) %}
+      <div class="msg {{ categorie }}">{{ message }}</div>
+    {% endfor %}
+  </div>
+</body>
+</html>
