@@ -1,21 +1,34 @@
 #include <Arduino.h>
+#include <WiFi.h>
+#include <PubSubClient.h>
 #include <ESP32Servo.h>
 #include <esp_arduino_version.h>
+#include "secrets.h"
 
 // --- Broches ---
 constexpr uint8_t PIN_SERVO  = 18;
 constexpr uint8_t PIN_LED    = 26;
 constexpr uint8_t PIN_BUZZER = 25;
 
+// --- Topics MQTT ---
+constexpr const char* TOPIC_CMD    = "lockguard/porte/cmd";     // PC -> ESP32
+constexpr const char* TOPIC_ETAT   = "lockguard/porte/etat";    // ESP32 -> PC
+constexpr const char* TOPIC_STATUS = "lockguard/porte/status";  // online / offline
+constexpr const char* MQTT_CLIENT_ID = "lockguard-esp32";
+
 // --- Servo à rotation continue : le signal règle la VITESSE, pas l'angle ---
 int servoStopUs = 1500;                  // impulsion qui ARRÊTE le servo (à calibrer avec + / -)
-constexpr int SERVO_VITESSE_US   = 200;  // écart par rapport à l'arrêt = vitesse de rotation
-constexpr int DUREE_ROTATION_MS  = 500;  // durée de rotation pour "ouvrir" ou "fermer"
+constexpr int SERVO_VITESSE_US   = 200;
+constexpr int DUREE_ROTATION_MS  = 500;
 
 Servo serrure;
+WiFiClient wifiClient;
+PubSubClient mqtt(wifiClient);
 
-// Canal PWM réservé au buzzer. Le servo utilise le canal 0 (timer 0) ;
-// le canal 6 est sur le timer 3, donc les deux ne se gênent plus.
+unsigned long derniereTentativeMqtt = 0;
+constexpr unsigned long INTERVALLE_RECO_MS = 5000;
+
+// ---------- Buzzer : canal PWM dédié ----------
 constexpr uint8_t BUZZER_CANAL = 6;
 
 void buzzerInit() {
@@ -27,7 +40,6 @@ void buzzerInit() {
 #endif
 }
 
-// Joue une fréquence (en Hz) sur le buzzer ; 0 = silence
 void buzzerSon(uint32_t frequence) {
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
   ledcWriteTone(PIN_BUZZER, frequence);
@@ -36,10 +48,72 @@ void buzzerSon(uint32_t frequence) {
 #endif
 }
 
+// ---------- Servo ----------
 void servoArret() {
   serrure.writeMicroseconds(servoStopUs);
 }
 
+// ---------- Wi-Fi ----------
+void wifiConnecter() {
+  Serial.printf("\n[WIFI] Connexion a \"%s\"", WIFI_SSID);
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(WIFI_SSID, WIFI_MDP);
+
+  unsigned long debut = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - debut < 15000) {
+    delay(500);
+    Serial.print(".");
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.printf("\n[WIFI] Connecte, IP de l'ESP32 : %s\n", WiFi.localIP().toString().c_str());
+  } else {
+    Serial.println("\n[WIFI] ECHEC (verifier SSID, mot de passe, reseau 2,4 GHz)");
+  }
+}
+
+// ---------- MQTT ----------
+void mqttMessageRecu(char* topic, byte* payload, unsigned int longueur) {
+  String message;
+  for (unsigned int i = 0; i < longueur; i++) {
+    message += (char)payload[i];
+  }
+  Serial.printf("\n[MQTT] Recu sur %s : %s\n", topic, message.c_str());
+}
+
+void mqttConnecter() {
+  Serial.printf("[MQTT] Connexion au broker %s:%d ... ", MQTT_HOTE, MQTT_PORT);
+
+  // Dernière volonté (LWT) : si l'ESP32 disparaît, le broker publie "offline" à sa place
+  bool ok = mqtt.connect(MQTT_CLIENT_ID, nullptr, nullptr,
+                         TOPIC_STATUS, 1, true, "offline");
+  if (ok) {
+    Serial.println("OK");
+    mqtt.publish(TOPIC_STATUS, "online", true);
+    mqtt.publish(TOPIC_ETAT, "verrouillee", true);
+    mqtt.subscribe(TOPIC_CMD);
+    Serial.printf("[MQTT] Abonne a %s\n", TOPIC_CMD);
+  } else {
+    Serial.printf("ECHEC (code %d), nouvel essai dans 5 s\n", mqtt.state());
+  }
+}
+
+void mqttBoucle() {
+  if (WiFi.status() != WL_CONNECTED) {
+    return;                                   // le Wi-Fi se reconnecte tout seul
+  }
+  if (!mqtt.connected()) {
+    if (millis() - derniereTentativeMqtt >= INTERVALLE_RECO_MS) {
+      derniereTentativeMqtt = millis();
+      mqttConnecter();
+    }
+    return;
+  }
+  mqtt.loop();                                // reçoit les messages et entretient la connexion
+}
+
+// ---------- Tests matériels (menu série) ----------
 void afficherMenu() {
   Serial.println();
   Serial.println("===== TEST MATERIEL LOCKGUARD =====");
@@ -96,33 +170,14 @@ void calibrerArret(int pas) {
   Serial.printf("\n[CALIBRATION] point d'arret = %d us\n", servoStopUs);
 }
 
-void setup() {
-  Serial.begin(115200);
-  pinMode(PIN_LED, OUTPUT);
-  digitalWrite(PIN_LED, LOW);
-
-  serrure.setPeriodHertz(50);
-  serrure.attach(PIN_SERVO, 500, 2400);
-  servoArret();                     // au démarrage, le servo est ARRÊTÉ
-
-  buzzerInit();
-
-  delay(500);
-  Serial.printf("\nCoeur Arduino-ESP32 : %d.%d.%d\n",
-                ESP_ARDUINO_VERSION_MAJOR, ESP_ARDUINO_VERSION_MINOR, ESP_ARDUINO_VERSION_PATCH);
-  afficherMenu();
-}
-
-void loop() {
+void lireClavier() {
   if (Serial.available() == 0) {
-    return;                         // aucune touche reçue : on ne fait rien
+    return;
   }
-
   char choix = Serial.read();
   if (choix == '\n' || choix == '\r') {
-    return;                         // on ignore la touche Entrée
+    return;
   }
-
   switch (choix) {
     case 's': testServo();  break;
     case 'l': testLed();    break;
@@ -134,4 +189,31 @@ void loop() {
       Serial.printf("\n[ERREUR] Touche '%c' inconnue\n", choix);
   }
   afficherMenu();
+}
+
+// ---------- Programme principal ----------
+void setup() {
+  Serial.begin(115200);
+  pinMode(PIN_LED, OUTPUT);
+  digitalWrite(PIN_LED, LOW);
+
+  serrure.setPeriodHertz(50);
+  serrure.attach(PIN_SERVO, 500, 2400);
+  servoArret();
+  buzzerInit();
+
+  delay(500);
+  Serial.printf("\nCoeur Arduino-ESP32 : %d.%d.%d\n",
+                ESP_ARDUINO_VERSION_MAJOR, ESP_ARDUINO_VERSION_MINOR, ESP_ARDUINO_VERSION_PATCH);
+
+  wifiConnecter();
+  mqtt.setServer(MQTT_HOTE, MQTT_PORT);
+  mqtt.setCallback(mqttMessageRecu);
+
+  afficherMenu();
+}
+
+void loop() {
+  mqttBoucle();     // 1. garder la connexion MQTT et recevoir les commandes
+  lireClavier();    // 2. menu de test série
 }
