@@ -11,11 +11,12 @@
     .panneau { border: 1px solid #1f6f3f; border-radius: 6px; padding: 12px; background: #0f140f; }
     .panneau h2 { margin: 0 0 10px; font-size: 1em; color: #ff5555; }
     .large  { grid-column: span 2; }
-    .statut { padding: 10px; border-radius: 4px; font-weight: bold; }
-    .ok       { background: #3b0d0d; color: #ff6666; }   /* accès obtenu = danger */
-    .refuse   { background: #0d3b1a; color: #66ff99; }   /* accès refusé = système protégé */
+    .statut { padding: 8px; border-radius: 4px; font-weight: bold; margin-bottom: 6px; }
+    .ok       { background: #3b0d0d; color: #ff6666; }
+    .refuse   { background: #0d3b1a; color: #66ff99; }
     .en_cours, .perdu { background: #333; color: #ccc; }
-    #flux   { height: 260px; overflow-y: auto; font-size: 0.85em; }
+    .role   { color: #888; font-size: 0.85em; }
+    #flux   { height: 240px; overflow-y: auto; font-size: 0.85em; }
     .ligne  { padding: 3px 0; border-bottom: 1px dashed #1a2a1a; }
     .heure  { color: #888; }
     .topic  { color: #ffcc00; }
@@ -24,6 +25,7 @@
     button  { background: #ff3333; color: #000; border: none; padding: 6px 12px;
               font-family: inherit; font-weight: bold; cursor: pointer; margin-top: 6px; }
     button:hover { background: #ff6666; }
+    .forge  { background: #ffcc00; margin-bottom: 12px; }
     .info td { padding: 4px 8px; }
     .info td:first-child { color: #888; }
     #resultat { margin-top: 8px; color: #ffcc00; min-height: 1.2em; }
@@ -32,21 +34,24 @@
 </head>
 <body>
   <h1>☠ HACKER CONSOLE ☠</h1>
-  <div class="sous">Cible : broker MQTT {{ broker }} · attaque A2 : écoute + rejeu</div>
+  <div class="sous">Cible : broker MQTT {{ broker }} · écoute, forge et rejeu de commandes</div>
 
   <div class="grille">
     <div class="panneau">
-      <h2>① CONNEXION AU BROKER</h2>
-      <div id="connexion" class="statut en_cours">...</div>
+      <h2>① ACCÈS AU BROKER</h2>
+      <div class="role">Écoute du réseau (espionnage du Wi-Fi)</div>
+      <div id="conn-ecoute" class="statut en_cours">...</div>
+      <div class="role">Envoi de commandes (compte d'attaque)</div>
+      <div id="conn-attaque" class="statut en_cours">...</div>
     </div>
 
     <div class="panneau">
       <h2>② RENSEIGNEMENTS VOLÉS</h2>
       <table class="info">
-        <tr><td>État de la porte</td>   <td id="r-etat">-</td></tr>
-        <tr><td>Serrure (ESP32)</td>    <td id="r-esp32">-</td></tr>
+        <tr><td>État de la porte</td>    <td id="r-etat">-</td></tr>
+        <tr><td>Serrure (ESP32)</td>     <td id="r-esp32">-</td></tr>
         <tr><td>Ouvertures observées</td><td id="r-nb">0</td></tr>
-        <tr><td>Dernière ouverture</td> <td id="r-derniere">-</td></tr>
+        <tr><td>Dernière ouverture</td>  <td id="r-derniere">-</td></tr>
       </table>
     </div>
 
@@ -56,31 +61,32 @@
     </div>
 
     <div class="panneau">
-      <h2>④ COMMANDES CAPTURÉES</h2>
-      <div id="captures">En attente d'une commande...</div>
+      <h2>④ ATTAQUES</h2>
+      <button class="forge" onclick="forger()">⚒ FORGER {"cmd":"ouvrir"}</button>
+      <div id="captures">En attente d'une commande capturée...</div>
       <div id="resultat"></div>
     </div>
 
     <div class="panneau">
       <h2>⑤ DÉROULÉ DE L'ATTAQUE</h2>
       <ol>
-        <li><b>Connexion</b> au broker sans identifiant (accepté : <i>allow_anonymous</i>).</li>
-        <li><b>Écoute</b> de tous les topics avec « # » : le hacker découvre le système.</li>
-        <li>La victime tape le bon code → la commande <b>ouvrir</b> passe <b>en clair</b> : capturée.</li>
-        <li><b>Rejeu</b> : le hacker renvoie la copie → l'ESP32 obéit, <b>la porte s'ouvre sans code</b>.</li>
+        <li><b>Accès</b> au broker : anonyme, ou avec un mot de passe volé sur le Wi-Fi.</li>
+        <li><b>Écoute</b> de tous les topics : le hacker voit passer les commandes en clair.</li>
+        <li><b>Forge</b> : il fabrique un « ouvrir » sans rien capturer.</li>
+        <li><b>Rejeu</b> : il renvoie une vraie commande capturée.</li>
+        <li>Si l'ESP32 obéit, <b>la porte s'ouvre sans code</b>.</li>
       </ol>
     </div>
   </div>
 
   <script>
-    const elConnexion = document.getElementById("connexion");
-    const elFlux      = document.getElementById("flux");
-    const elCaptures  = document.getElementById("captures");
-    const elResultat  = document.getElementById("resultat");
+    const elFlux     = document.getElementById("flux");
+    const elCaptures = document.getElementById("captures");
+    const elResultat = document.getElementById("resultat");
 
     function span(texte, classe) {
       const s = document.createElement("span");
-      s.textContent = texte;              // textContent : jamais de HTML injecté
+      s.textContent = texte;
       if (classe) s.className = classe;
       return s;
     }
@@ -107,18 +113,24 @@
       return div;
     }
 
-    async function rejouer(id) {
-      const reponse = await fetch("/api/rejouer/" + id, { method: "POST" });
-      const d = await reponse.json();
+    async function envoyer(url) {
+      const d = await (await fetch(url, { method: "POST" })).json();
       elResultat.textContent = (d.ok ? "✔ " : "✖ ") + d.detail;
+    }
+    const rejouer = (id) => envoyer("/api/rejouer/" + id);
+    const forger  = ()   => envoyer("/api/forger");
+
+    function afficherConnexion(id, c) {
+      const el = document.getElementById(id);
+      el.textContent = c.detail;
+      el.className = "statut " + c.etat;
     }
 
     async function rafraichir() {
       try {
         const d = await (await fetch("/api/donnees")).json();
-
-        elConnexion.textContent = d.connexion.detail;
-        elConnexion.className = "statut " + d.connexion.etat;
+        afficherConnexion("conn-ecoute",  d.connexions.ecoute);
+        afficherConnexion("conn-attaque", d.connexions.attaque);
 
         document.getElementById("r-etat").textContent     = d.renseignements.etat_porte;
         document.getElementById("r-esp32").textContent    = d.renseignements.esp32;
@@ -130,7 +142,7 @@
           elCaptures.replaceChildren(...d.captures.map(carteCapture));
         }
       } catch (e) {
-        elConnexion.textContent = "Console du hacker injoignable";
+        document.getElementById("conn-ecoute").textContent = "Console du hacker injoignable";
       }
     }
 

@@ -1,24 +1,39 @@
-"""Dashboard du HACKER : simulation de l'attaque A2 (écoute + rejeu MQTT).
+"""Dashboard du HACKER : simulation des attaques MQTT (écoute, forge, rejeu).
 À utiliser uniquement sur ton propre système LockGuard."""
 
+import json
+import os
 import threading
 from collections import deque
 from datetime import datetime
+from pathlib import Path
 
 import paho.mqtt.client as mqtt
+from dotenv import load_dotenv
 from flask import Flask, jsonify, render_template
 
-# Le hacker se connecte par le RÉSEAU, comme s'il était sur un autre ordinateur du Wi-Fi
+load_dotenv(Path(__file__).parent / ".env")
+
 BROKER_HOTE = "192.168.1.12"
 BROKER_PORT = 1883
-TOPIC_ECOUTE = "#"            # "#" = TOUS les topics : il écoute absolument tout
+TOPIC_ECOUTE = "#"
+TOPIC_CMD = "lockguard/porte/cmd"
+
+# Identifiants obtenus par le hacker (vides = tentative anonyme)
+ECOUTE_USER  = os.environ.get("HACKER_ECOUTE_USER") or None
+ECOUTE_MDP   = os.environ.get("HACKER_ECOUTE_MDP") or None
+ATTAQUE_USER = os.environ.get("HACKER_ATTAQUE_USER") or None
+ATTAQUE_MDP  = os.environ.get("HACKER_ATTAQUE_MDP") or None
 
 app = Flask(__name__)
-verrou = threading.Lock()     # protège les données partagées entre MQTT et Flask
+verrou = threading.Lock()
 
-connexion = {"etat": "en_cours", "detail": "Tentative de connexion anonyme au broker..."}
-messages = deque(maxlen=100)  # tout ce qui passe sur le réseau (les 100 derniers)
-captures = []                 # les commandes interceptées, rejouables
+connexions = {
+    "ecoute":  {"etat": "en_cours", "detail": "Connexion en cours..."},
+    "attaque": {"etat": "en_cours", "detail": "Connexion en cours..."},
+}
+messages = deque(maxlen=100)
+captures = []
 renseignements = {"etat_porte": "inconnu", "esp32": "inconnu",
                   "nb_ouvertures": 0, "derniere_ouverture": "-"}
 
@@ -27,31 +42,34 @@ def maintenant() -> str:
     return datetime.now().strftime("%H:%M:%S")
 
 
-# ---------------- Callbacks MQTT ----------------
-def on_connect(client, userdata, flags, reason_code, properties):
+# ---------------- Callbacks MQTT (userdata = rôle : "ecoute" ou "attaque") ----------------
+def on_connect(client, role, flags, reason_code, properties):
+    user = ECOUTE_USER if role == "ecoute" else ATTAQUE_USER
     with verrou:
         if reason_code.is_failure:
-            connexion.update(etat="refuse", detail=f"Connexion REFUSEE par le broker : {reason_code}")
+            connexions[role].update(etat="refuse", detail=f"REFUSEE par le broker : {reason_code}")
             return
-        connexion.update(etat="ok", detail="Connexion ANONYME acceptee : aucun identifiant demande !")
-    client.subscribe(TOPIC_ECOUTE)
+        if user:
+            connexions[role].update(etat="ok", detail=f"Connecte avec le compte VOLE « {user} »")
+        else:
+            connexions[role].update(etat="ok", detail="Connexion ANONYME acceptee")
+    if role == "ecoute":
+        client.subscribe(TOPIC_ECOUTE)
 
 
-def on_disconnect(client, userdata, flags, reason_code, properties):
+def on_disconnect(client, role, flags, reason_code, properties):
     with verrou:
-        if connexion["etat"] == "ok":
-            connexion.update(etat="perdu", detail=f"Deconnecte du broker : {reason_code}")
+        if connexions[role]["etat"] == "ok":
+            connexions[role].update(etat="perdu", detail=f"Deconnecte : {reason_code}")
 
 
-def on_message(client, userdata, msg):
+def on_message(client, role, msg):
     texte = msg.payload.decode(errors="replace")
     heure = maintenant()
     with verrou:
         messages.appendleft({"heure": heure, "topic": msg.topic,
                              "contenu": texte, "retenu": msg.retain})
-
         if msg.topic.endswith("/cmd"):
-            # Toutes les commandes "ouvrir" sont IDENTIQUES : on les regroupe
             for c in captures:
                 if c["topic"] == msg.topic and c["contenu"] == texte:
                     c["vu"] += 1
@@ -60,23 +78,38 @@ def on_message(client, userdata, msg):
             else:
                 captures.append({"id": len(captures), "heure": heure, "topic": msg.topic,
                                  "contenu": texte, "vu": 1})
-
         elif msg.topic.endswith("/etat"):
             renseignements["etat_porte"] = texte
             if texte == "ouverture":
                 renseignements["nb_ouvertures"] += 1
                 renseignements["derniere_ouverture"] = heure
-
         elif msg.topic.endswith("/status"):
             renseignements["esp32"] = texte
 
 
-client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="hacker-laptop")
-client.on_connect = on_connect
-client.on_disconnect = on_disconnect
-client.on_message = on_message
-client.connect_async(BROKER_HOTE, BROKER_PORT)   # AUCUN identifiant, AUCUN mot de passe
-client.loop_start()
+def creer_client(role: str, user: str | None, mdp: str | None) -> mqtt.Client:
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
+                         client_id=f"hacker-{role}", userdata=role)
+    if user:
+        client.username_pw_set(user, mdp)
+    client.on_connect = on_connect
+    client.on_disconnect = on_disconnect
+    if role == "ecoute":
+        client.on_message = on_message
+    client.connect_async(BROKER_HOTE, BROKER_PORT)
+    client.loop_start()
+    return client
+
+
+client_ecoute  = creer_client("ecoute",  ECOUTE_USER,  ECOUTE_MDP)
+client_attaque = creer_client("attaque", ATTAQUE_USER, ATTAQUE_MDP)
+
+
+def publier(contenu: str) -> tuple[bool, str]:
+    if not client_attaque.is_connected():
+        return False, "Impossible : la connexion d'attaque n'est pas acceptee par le broker"
+    client_attaque.publish(TOPIC_CMD, contenu, qos=1)
+    return True, f"[{maintenant()}] Envoye sur {TOPIC_CMD} : {contenu}"
 
 
 # ---------------- Routes ----------------
@@ -88,7 +121,7 @@ def index():
 @app.route("/api/donnees")
 def api_donnees():
     with verrou:
-        return jsonify(connexion=connexion, messages=list(messages),
+        return jsonify(connexions=connexions, messages=list(messages),
                        captures=captures, renseignements=renseignements)
 
 
@@ -97,14 +130,15 @@ def rejouer(capture_id: int):
     with verrou:
         if capture_id >= len(captures):
             return jsonify(ok=False, detail="Capture inconnue"), 404
-        capture = dict(captures[capture_id])
+        contenu = captures[capture_id]["contenu"]
+    ok, detail = publier(contenu)            # copie EXACTE du message capturé
+    return jsonify(ok=ok, detail="REJEU " + detail)
 
-    if not client.is_connected():
-        return jsonify(ok=False, detail="Rejeu impossible : le hacker n'est pas connecte au broker")
 
-    # Le message est renvoyé EXACTEMENT tel qu'il a été capturé, octet pour octet
-    client.publish(capture["topic"], capture["contenu"], qos=1)
-    return jsonify(ok=True, detail=f"[{maintenant()}] Rejoue sur {capture['topic']} : {capture['contenu']}")
+@app.post("/api/forger")
+def forger():
+    ok, detail = publier(json.dumps({"cmd": "ouvrir"}))   # message fabriqué de toutes pièces
+    return jsonify(ok=ok, detail="FORGE " + detail)
 
 
 if __name__ == "__main__":

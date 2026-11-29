@@ -1,0 +1,17 @@
+# Dashboard : envoie les commandes, lit l'état
+user lockguard-dashboard
+topic write lockguard/porte/cmd
+topic read lockguard/porte/etat
+topic read lockguard/porte/status
+
+# ESP32 : reçoit les commandes, publie son état
+user lockguard-esp32
+topic read lockguard/porte/cmd
+topic write lockguard/porte/etat
+topic write lockguard/porte/status
+
+# Admin : lecture seule de tout, pour le débogage
+user lockguard-admin
+topic read lockguard/#
+topic write lockguard/porte/alerte
+topic write lockguard/porte/mode
